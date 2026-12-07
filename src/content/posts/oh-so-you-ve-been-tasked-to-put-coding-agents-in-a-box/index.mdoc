@@ -1,0 +1,253 @@
+---
+title: '# Oh, So You''ve Been Tasked to Put Coding Agents in a Box'
+excerpt: >
+  So. You built an AI agent. It calls APIs, writes nice summaries, maybe even
+  renders a dropdown or two. Everyone clapped.
+
+
+  Then someone asked: *"Cool, now can it clone our repo, run tests, spin up a
+  browser, and open a PR?"*
+publishedDate: 2026-12-07
+isPublished: false
+---
+# Oh, So You've Been Tasked to Put Coding Agents in a Box
+
+Congratulations. You are now in the business of letting an LLM run arbitrary shell commands on your infrastructure. You cannot just give it a terminal on your app server and pray. Here's how we built a proper box for it, layer by layer.
+
+---
+
+## Why "Just Put It in a Docker Container" Isn't Enough
+
+Our first instinct was simple: give the coding agent a fresh folder on the server, run its commands in a child process group, and kill the group when the turn ends.
+
+It works great until you think for five seconds about what happens when things go sideways:
+
+- **Escape artists:** A command that calls `setsid` detaches from your process group and keeps running in the background forever.
+- **Shared kernel:** Regular containers share the host's Linux kernel. One kernel bug or misconfigured mount and the agent is reading your other services' memory.
+- **Stray secrets:** If the container lives on the same machine or shares the same IAM role as your real services, one `curl` to the cloud metadata endpoint and it's game over.
+
+So we stopped treating the agent like a polite coworker and started treating it like untrusted code from the internet.
+
+---
+
+## The Big Picture: Onion Security (Because It Makes You Cry Less Later)
+
+No single wall is enough. We stacked six of them:
+
+```plaintext
+┌──────────────────────────────────────────────────────────┐
+│                     CONTROL PLANE                        │
+│   (Auth, DB, GitHub App Key, Credential Broker)          │
+└────────────────────────────┬─────────────────────────────┘
+                             │ claims & talks to
+                             ▼
+┌──────────────────────────────────────────────────────────┐
+│              DEDICATED SANDBOX NODE (Tainted)            │
+│  ┌────────────────────────────────────────────────────┐  │
+│  │               gVisor (User-space Kernel)           │  │
+│  │  ┌──────────────────────────────────────────────┐  │  │
+│  │  │  SANDBOX POD (Non-root, Read-only root FS)   │  │  │
+│  │  │  - Coding Agent + Shell                      │  │  │
+│  │  │  - Encrypted Scratch Disk (1 per session)    │  │  │
+│  │  │  - No K8s token, No DB creds, No GitHub key  │  │  │
+│  │  └──────────────────────────────────────────────┘  │  │
+│  └────────────────────────────────────────────────────┘  │
+└──────────────────────────────────────────────────────────┘
+```
+
+If the agent breaks out of its shell, it hits a read-only filesystem. If it tries a kernel exploit, it hits gVisor. If it tries to call another service, the network drops the packet. If it tries to steal cloud credentials, the metadata endpoint ignores it.
+
+Let's walk through each layer.
+
+---
+
+## Layer 1: Dedicated Nodes + gVisor
+
+First rule: **never run untrusted agent pods on the same machines as your normal services.**
+
+We carved out a dedicated node pool (using Karpenter) with a taint that keeps ordinary workloads off those machines. When nobody is running a coding session, the pool scales down to zero. When a session starts, it spins up an on-demand machine with an encrypted root disk and cloud metadata locked down (IMDSv2 with hop limit 1, so containers can't sneak requests to the instance's AWS role).
+
+On those nodes, we run **gVisor** instead of the default container runtime.
+
+{% table %}
+- Approach
+- Isolation
+- Cloud VM friendly?
+- Overhead
+---
+- Standard container (`runc`)
+- Shared host kernel
+- Yes
+- Minimal
+---
+- MicroVM (Firecracker / Kata)
+- Full separate kernel
+- Needs bare metal or nested virt
+- Medium
+---
+- **gVisor (`systrap`)**
+- User-space kernel proxy
+- **Yes, runs on normal VMs**
+- Small (~250m CPU, 256Mi RAM)
+{% /table %}
+
+**Our call:** gVisor with `systrap`. It intercepts Linux system calls in user space so the container never talks directly to the host kernel, and it doesn't force us onto expensive bare-metal instances.
+
+### The Fail-Closed Bootstrap Trick
+
+Here's a sneaky failure mode: what if your node boots, fails to download gVisor, and silently joins the cluster anyway?
+
+We refused to let that happen. Our node bootstrap script:
+
+1. Downloads a **pinned** gVisor release (never `latest`) and verifies its SHA-256 checksum.
+1. Installs a pre-start check on `kubelet` that verifies the installed binaries and a completion marker on every start.
+
+```bash
+# Pseudo-systemd guard on kubelet
+ExecStartPre=/usr/bin/test -f /var/lib/gvisor-bootstrap/complete
+ExecStartPre=/usr/bin/sha256sum --check --strict /etc/gvisor.sha256
+```
+
+If the download or checksum fails, `kubelet` refuses to start. The node never joins the cluster, and no sandbox pod can ever quietly fall back to the default runtime.
+
+---
+
+## Layer 2: Scheduling Isn't Security (Enforce It at Admission)
+
+A common Kubernetes trap: putting a taint on your sandbox nodes and setting `runtimeClassName: gvisor` on your pod template feels safe.
+
+It isn't. Those are **scheduling hints**, not security boundaries. Nothing stops a buggy controller or a misconfigured spec from submitting a pod with the right toleration and the *default* runtime.
+
+So we added Kubernetes **ValidatingAdmissionPolicies** set to `failurePolicy: Fail` (if the policy check itself breaks, reject the pod). Every sandbox pod — including init containers and ephemeral debug containers — gets rejected unless it passes all of these:
+
+```yaml
+# What every sandbox pod MUST look like (pseudo-policy)
+runtimeClassName: gvisor          # No fallback to default runtime
+automountServiceAccountToken: false # No talking to the K8s API
+runAsNonRoot: true                # Fixed non-root UID/GID
+readOnlyRootFilesystem: true      # Can't tamper with OS binaries
+allowPrivilegeEscalation: false
+capabilities:
+  drop: ["ALL"]
+hostNetwork: false                # Keeps IMDSv2 hop-limit meaningful
+```
+
+Also: the control plane's Kubernetes permissions are scoped so it can only touch its own labeled sandboxes, and `DELETE` checks the *stored* labels on the existing object so nothing can trick it into deleting someone else's pod.
+
+---
+
+## Layer 3: Cold Starts vs. Warm Pools
+
+Running a coding agent in a fresh gVisor pod on an autoscaled node with an attached disk is super secure. It is also **painfully slow** if you boot everything from scratch while a developer stares at a typing indicator.
+
+Enter **Kubernetes Agent Sandbox** (`SandboxTemplate`, `SandboxWarmPool`, `SandboxClaim`).
+
+The idea is simple: keep a small pool of already-booted, idle sandbox pods sitting ready. When a session starts, claim one in seconds instead of waiting minutes.
+
+```plaintext
+Idle Pool:  [ Pod A ]  [ Pod B ]  [ Pod C ]
+                │
+                ▼  Session starts → claims Pod A
+Active:     [ Pod A (Session 42) ]
+Idle Pool:  [ Pod B ]  [ Pod C ]  [ Pod D (spinning up) ]
+                │
+                ▼  Session ends → DESTROY Pod A (never recycle!)
+```
+
+### The Golden Rule: Never Recycle a Dirty Sandbox
+
+Once a pod has been claimed by a session and run code, **it never goes back into the idle pool.** Ever. When the session is done, the pod and its disk get destroyed, and the pool spins up a brand-new replacement.
+
+### The Honest Tradeoff
+
+Warm pools aren't free:
+
+- **You pay for idle capacity** (compute + storage sitting around waiting for work).
+- **Late binding is tricky.** A pre-warmed pod doesn't know *which* session or repo it's getting until you claim it. We originally built a whole custom TLS assignment service to hand config to warm pods. Later, we ripped all that out for a native warm-pool launcher that activates the pod's `bootstrap` container over a tightly admission-guarded `pods/exec` stream — trading a bit of extra control-plane privilege (strictly locked to one container and fixed commands) for deleting a mountain of custom plumbing.
+
+---
+
+## Layer 4: Storage — A Notebook, Not a Filing Cabinet
+
+Coding agents need a real disk for git checkouts, `node_modules`, build caches, and session state so you can pause a conversation and resume it later.
+
+We give each sandbox its own encrypted block volume (20 GiB gp3) with:
+
+- **`WaitForFirstConsumer`**: don't create the disk until Kubernetes knows which availability zone the pod landed in.
+- **`ReadWriteOncePod`** (where supported): only this single pod can mount it.
+- **`ReclaimPolicy: Delete`**: when the claim is deleted, the disk is gone.
+
+**The gotcha that will bite you:** cloud block disks live in one availability zone. If a session pauses and resumes later, it *must* schedule back into the same zone. And if you pre-attach disks to warm pool pods, those pods are now pinned to whatever zone their disk was born in. Treat the sandbox disk as a durable scratchpad, **never** as your source of truth — push your branch or export artifacts before tearing anything down.
+
+---
+
+## Layer 5: Network & Secrets — Assume the Pod Is Compromised
+
+Ask yourself: *"If the code inside this sandbox went completely rogue right now, what could it reach?"*
+
+### Network: Default Deny Everything
+
+The sandbox pod has **zero** inbound access (`ingress: []`) and a tiny outbound allowlist:
+
+1. DNS
+1. Callback to our control plane
+1. Our model gateway (HTTPS)
+1. Git host (HTTPS)
+
+That's it. No database, no internal microservices, no random public internet endpoints.
+
+*(Quick gotcha: if your sandbox controller has an option to "auto-manage" NetworkPolicies, turn it off — otherwise it may helpfully punch a hole to the public internet right next to your deny rules.)*
+
+### Secrets: Keep the Crown Jewels Out of the Box
+
+Never drop your database password, Kubernetes token, or GitHub App private key into a sandbox pod.
+
+We split credentials into three separate boundaries:
+
+1. **User → Control Plane:** Normal user auth.
+1. **Control Plane → Sandbox:** A per-launch host token (only proves "I am this specific sandbox").
+1. **Sandbox → External APIs:** Brokered, short-lived, narrow tokens.
+
+When the sandbox needs to push a branch, it asks the control plane's **credential broker**. The broker checks the sandbox's Kubernetes UID and ownership chain, then mints a short-lived, **single-repository** GitHub installation token and hands it over. Even if the pod is completely compromised, it can't touch any other repo.
+
+**One honest tradeoff:** The coding agent still needs an API key to talk to the LLM. Rather than building a heavy proxy in the middle, we give workers a *dedicated*, model-restricted, budget-capped key — never the shared production key. Any code in the pod can spend up to that key's budget, and nothing more.
+
+---
+
+## Layer 6: Cleaning Up Zombie Processes
+
+Remember `setsid` from the beginning? Coding agents *love* starting background dev servers, test watchers, and child processes that forget to exit.
+
+Sending `SIGTERM` to a process group isn't enough if a child detached itself. So inside the worker image, we wrap each command in a tiny **Linux child subreaper** helper.
+
+When a process detaches and its parent exits, the Linux kernel normally hands the orphan to PID 1. With a child subreaper, the kernel hands all orphaned descendants to *our wrapper* instead. Before a command is allowed to report "done," the wrapper reaps every descendant and emits a cleanup receipt only when `waitpid` confirms **zero** children remain.
+
+No receipt? Fail closed and kill the container.
+
+---
+
+## Lessons
+
+1. **Taints aren't security.** Always back scheduling controls with fail-closed admission policies.
+1. **Fail closed on bootstrap.** If gVisor fails to install, refuse to start `kubelet` — never silently fall back to `runc`.
+1. **Never recycle a used sandbox.** Warm pools are great for speed; reuse is a security bug.
+1. **Keep crown-jewel secrets on the control plane.** Broker short-lived, repo-scoped tokens instead of mounting static keys.
+1. **Turn off "helpful" controller networking.** Explicit default-deny NetworkPolicies beat magic defaults.
+1. **Sandbox disks are scratchpads, not backups.** Zone pinning and `Delete` reclaim policies will humble you if you forget this.
+1. **Reap your orphans.** Process groups alone won't stop a runaway dev server.
+1. **Pick boring isolation that runs on normal VMs.** gVisor `systrap` gave us strong kernel isolation without reinventing our cloud infra.
+
+---
+
+## Go Build
+
+Giving an LLM a shell doesn't have to mean giving it the keys to the kingdom. Stack boring, well-understood walls — dedicated nodes, a user-space kernel, strict admission rules, zero-trust networking, and brokered credentials — and you can let your agents code in peace.
+
+Now go put your agents in a box.
+
+---
+
+Let me know what you think! A few things we can easily tune next:
+
+- **Length / depth:** Want it shorter (~5 min read like your Mastra post) or want to expand any layer (e.g., the warm-pool activation flow, or the MCP/protocol boundary)?
+- **Save to a file:** Want me to write this into a markdown file somewhere, or keep iterating here?
