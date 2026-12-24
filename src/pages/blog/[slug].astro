@@ -10,7 +10,9 @@ export async function getStaticPaths() {
     return [];
   }
   // id is like "test/index" - extract folder name as slug
-  return posts.map((post) => ({
+  // Drafts are only reachable under `astro dev`
+  const visiblePosts = posts.filter((post) => import.meta.env.DEV || post.data.isPublished);
+  return visiblePosts.map((post) => ({
     params: { slug: post.id.split('/')[0] },
     props: { post },
   }));

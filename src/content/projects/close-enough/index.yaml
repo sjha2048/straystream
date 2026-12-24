@@ -1,0 +1,12 @@
+title: close-enough
+tagline: A tiny semantic cache for the browser
+description: >-
+  A zero-dependency frontend cache that matches queries by meaning as well as
+  exact text, so similar searches can reuse earlier results. Embeddings can run
+  in the browser in a Web Worker.
+techStack:
+  - TypeScript
+  - Transformers.js
+projectLink: https://close-enough.straystream.com
+repoLink: https://github.com/sjha2048/close-enough
+featured: false

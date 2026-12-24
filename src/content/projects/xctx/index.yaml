@@ -1,0 +1,14 @@
+title: xctx
+tagline: A native macOS workspace for building software with teams of agents
+description: >-
+  Describe a task and xctx finds the repos, opens a space and runs the agents
+  while you approve the gates. I built the terminal UI and agent graph in Rust
+  and GPUI. Its coding harness runs agents in parallel in isolated Git
+  checkouts, so you can review and apply each agent's changes separately.
+techStack:
+  - Rust
+  - GPUI
+  - macOS
+projectLink: https://xctx.dev/
+repoLink: https://github.com/trailer-park-oss/xctx
+featured: true

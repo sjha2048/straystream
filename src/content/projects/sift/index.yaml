@@ -1,0 +1,14 @@
+title: Sift
+tagline: Say "Hey Sift" and your todo is saved, all on your Mac
+description: >-
+  Sift stands for "Surely I'll Forget This". It's a voice-first todo app for
+  macOS that runs entirely on-device. A custom wake word model listens for "Hey
+  Sift", Whisper transcribes what you say, and Gemma turns it into tasks with
+  priorities and deadlines.
+techStack:
+  - Swift
+  - Python
+  - MLX
+  - ONNX Runtime
+repoLink: https://github.com/sjha2048/sift
+featured: true

@@ -18,7 +18,10 @@ try {
 let featuredProjects: any[] = [];
 try {
   const allProjects = await getCollection('projects');
-  featuredProjects = allProjects.filter((project) => project.data.featured).slice(0, 3);
+  featuredProjects = allProjects
+    .filter((project) => project.data.featured)
+    .sort((a, b) => a.data.title.localeCompare(b.data.title))
+    .slice(0, 3);
 } catch {}
 
 // Static content - easier to maintain than YAML for complex layouts
@@ -34,7 +37,8 @@ const techStack = [
   'ClickHouse', 'React', 'Docker', 'PostgreSQL'
 ];
 
-// Day-aware quotes - different vibe for each day
+// Day-aware quotes - different vibe for each day.
+// The page is prerendered, so the day is picked in the visitor's browser (see script below the quote).
 const dayQuotes: Record<number, string> = {
   0: "Sunday. Refactoring my life choices and maybe some code.",
   1: "Monday. New week, same Kafka errors.",
@@ -45,17 +49,14 @@ const dayQuotes: Record<number, string> = {
   6: "Saturday. Side project day. Or nap day. Probably nap.",
 };
 
-const today = new Date().getDay();
-const dailyQuote = dayQuotes[today];
-
 const socials = [
   { name: 'GitHub', url: 'https://github.com/sjha2048', icon: 'gh' },
   { name: 'LinkedIn', url: 'https://linkedin.com/in/sjha2048', icon: 'li' },
-  { name: 'Email', url: 'mailto:sjha200000@gmail.com', icon: 'mail' },
+  { name: 'Email', url: 'mailto:sahil.jha2048@gmail.com', icon: 'mail' },
 ];
 ---
 
-<Base title="Sahil Jha | Software Engineer" description="Software engineer who builds data pipelines and developer tools" showSnakeBackground={true}>
+<Base title="Sahil Jha | Senior Software Engineer" description="Software engineer who likes building things and breaking them: data pipelines, developer tools, browser extensions, Mac apps and AI agents." showSnakeBackground={true}>
 
   <!-- Hero Section -->
   <section class="container-wide py-12 md:py-20">
@@ -63,18 +64,19 @@ const socials = [
       <h1 class="text-4xl md:text-5xl font-bold text-neutral-900 dark:text-neutral-100 tracking-tight">
         Sahil Jha
       </h1>
-      <p class="mt-2 text-lg text-neutral-500 dark:text-neutral-400">Software Engineer</p>
+      <p class="mt-2 text-lg text-neutral-500 dark:text-neutral-400">Senior Software Engineer</p>
 
       <p class="mt-6 text-xl text-neutral-700 dark:text-neutral-300 leading-relaxed">
-        I like building things and breaking them to see how they work. Mostly data pipelines
-        and developer tools - the kind of systems that process millions of events and need to
-        stay up. Currently tinkering with agentic AI.
+        I like building things and breaking them to see how they work. So far that's meant data
+        pipelines, developer tools, browser extensions, Mac apps and AI agents. I write about
+        what I learn along the way.
       </p>
 
       <!-- Daily Quote -->
-      <p class="mt-4 text-sm text-neutral-500 dark:text-neutral-400 italic">
-        {dailyQuote}
-      </p>
+      <p id="daily-quote" class="mt-4 min-h-5 text-sm text-neutral-500 dark:text-neutral-400 italic"></p>
+      <script is:inline define:vars={{ dayQuotes }}>
+        document.getElementById('daily-quote').textContent = dayQuotes[new Date().getDay()];
+      </script>
 
       <!-- Social Links -->
       <div class="mt-6 flex gap-4">
@@ -101,30 +103,28 @@ const socials = [
     </div>
   </section>
 
-  <!-- Experience Bar -->
-  <section class="container-wide py-8 border-t border-neutral-100 dark:border-neutral-800">
-    <p class="text-sm text-neutral-500 dark:text-neutral-400 mb-4">Experience</p>
-    <div class="flex flex-wrap gap-x-8 gap-y-3">
-      {companies.map((company) => (
-        <div class="flex items-center gap-2">
-          <span class="font-medium text-neutral-900 dark:text-neutral-100">{company.name}</span>
-          <span class="text-sm text-neutral-400 dark:text-neutral-500">{company.period}</span>
-        </div>
-      ))}
-    </div>
-  </section>
-
-  <!-- Tech Stack -->
-  <section class="container-wide py-8 border-t border-neutral-100 dark:border-neutral-800">
-    <p class="text-sm text-neutral-500 dark:text-neutral-400 mb-4">Tech I work with</p>
-    <div class="flex flex-wrap gap-2">
-      {techStack.map((tech) => (
-        <span class="px-3 py-1 bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 text-sm rounded-full">
-          {tech}
-        </span>
-      ))}
-    </div>
-  </section>
+  <!-- Recent Posts -->
+  {recentPosts.length > 0 && (
+    <section class="container-wide py-12 border-t border-neutral-100 dark:border-neutral-800">
+      <div class="flex items-center justify-between mb-8">
+        <h2 class="text-2xl font-semibold text-neutral-900 dark:text-neutral-100">Recent Posts</h2>
+        <a href="/blog" class="text-sm text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-100 transition-colors">
+          View all &rarr;
+        </a>
+      </div>
+      <div class="grid gap-8 md:grid-cols-2 lg:grid-cols-3">
+        {recentPosts.map((post) => (
+          <BlogCard
+            title={post.data.title}
+            slug={post.id.split('/')[0]}
+            excerpt={post.data.excerpt}
+            publishedDate={post.data.publishedDate}
+            coverImage={post.data.coverImage}
+          />
+        ))}
+      </div>
+    </section>
+  )}
 
   <!-- Featured Projects -->
   <section class="container-wide py-12 border-t border-neutral-100 dark:border-neutral-800">
@@ -152,28 +152,30 @@ const socials = [
     )}
   </section>
 
-  <!-- Recent Posts -->
-  {recentPosts.length > 0 && (
-    <section class="container-wide py-12 border-t border-neutral-100 dark:border-neutral-800">
-      <div class="flex items-center justify-between mb-8">
-        <h2 class="text-2xl font-semibold text-neutral-900 dark:text-neutral-100">Recent Posts</h2>
-        <a href="/blog" class="text-sm text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-100 transition-colors">
-          View all &rarr;
-        </a>
-      </div>
-      <div class="grid gap-8 md:grid-cols-2 lg:grid-cols-3">
-        {recentPosts.map((post) => (
-          <BlogCard
-            title={post.data.title}
-            slug={post.id.split('/')[0]}
-            excerpt={post.data.excerpt}
-            publishedDate={post.data.publishedDate}
-            coverImage={post.data.coverImage}
-          />
-        ))}
-      </div>
-    </section>
-  )}
+  <!-- Experience Bar -->
+  <section class="container-wide py-8 border-t border-neutral-100 dark:border-neutral-800">
+    <p class="text-sm text-neutral-500 dark:text-neutral-400 mb-4">Experience</p>
+    <div class="flex flex-wrap gap-x-8 gap-y-3">
+      {companies.map((company) => (
+        <div class="flex items-center gap-2">
+          <span class="font-medium text-neutral-900 dark:text-neutral-100">{company.name}</span>
+          <span class="text-sm text-neutral-400 dark:text-neutral-500">{company.period}</span>
+        </div>
+      ))}
+    </div>
+  </section>
+
+  <!-- Tech Stack -->
+  <section class="container-wide py-8 border-t border-neutral-100 dark:border-neutral-800">
+    <p class="text-sm text-neutral-500 dark:text-neutral-400 mb-4">Tech I work with</p>
+    <div class="flex flex-wrap gap-2">
+      {techStack.map((tech) => (
+        <span class="px-3 py-1 bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 text-sm rounded-full">
+          {tech}
+        </span>
+      ))}
+    </div>
+  </section>
 
   <!-- Contact CTA -->
   <section class="container-wide py-16 border-t border-neutral-100 dark:border-neutral-800">
@@ -183,7 +185,7 @@ const socials = [
         Open to interesting opportunities. Drop me a line if you're working on something cool.
       </p>
       <a
-        href="mailto:sjha200000@gmail.com"
+        href="mailto:sahil.jha2048@gmail.com"
         class="mt-4 btn btn-primary inline-block"
       >
         Get in touch

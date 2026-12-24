@@ -1,0 +1,11 @@
+title: WakeWordKit
+tagline: On-device wake word detection for Swift
+description: >-
+  A native Swift implementation of the openWakeWord inference pipeline, with no
+  Python dependency. Give it raw 16kHz audio and it returns detection scores for
+  each model. I built it for Sift.
+techStack:
+  - Swift
+  - ONNX Runtime
+repoLink: https://github.com/sjha2048/WakeWordKit
+featured: false

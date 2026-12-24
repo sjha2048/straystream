@@ -1,0 +1,15 @@
+title: clip
+tagline: Press ⌥Space on any PR, ticket or doc to open your coding agent in the right repo
+description: >-
+  A Mac app and Chrome side panel that connect a local coding agent to the page
+  in front of you. Open a GitHub pull request and clip finds the matching
+  checkout on your machine. Each page keeps its own session and memory, and
+  related tickets, PRs and docs can be linked into one workstream. Pushes and
+  GitHub replies drafted through clip wait for your approval.
+techStack:
+  - TypeScript
+  - Chrome Extension
+  - macOS
+projectLink: https://useclip.straystream.com
+repoLink: https://github.com/sjha2048/clip
+featured: true
