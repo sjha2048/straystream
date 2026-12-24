@@ -1,8 +1,31 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+/* Only scan the paths listed in tailwind.config.mjs */
+@import 'tailwindcss' source(none);
+@config '../../tailwind.config.mjs';
+
+/* Same selectors as Tailwind 3: class-based dark mode, and hover that also applies on touch */
+@custom-variant dark (&:is(.dark *));
+@custom-variant hover (&:hover);
 
 @layer base {
+  /* Tailwind 3 defaults that Tailwind 4 changed */
+  *,
+  ::after,
+  ::before,
+  ::backdrop,
+  ::file-selector-button {
+    border-color: #e5e7eb;
+  }
+
+  button:not(:disabled),
+  [role='button']:not(:disabled) {
+    cursor: pointer;
+  }
+
+  /* Tailwind 3 kept the browser's padding on table header cells */
+  thead th {
+    padding-top: 1px;
+  }
+
   html {
     scroll-behavior: smooth;
     -webkit-font-smoothing: antialiased;
